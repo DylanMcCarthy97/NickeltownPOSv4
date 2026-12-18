@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
 using NickeltownPOSV4.Data.Sqlite;
@@ -41,15 +42,21 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
 
     private string _status = string.Empty;
 
-    private string _rangeSummary = "All time";
+    private string _rangeSummary = "This month";
 
-    private TabHistoryRangePreset _preset = TabHistoryRangePreset.AllTime;
+    private TabHistoryRangePreset _preset = TabHistoryLoadRules.DefaultPreset;
 
     private DateTimeOffset _customStart = DateTimeOffset.Now;
 
     private DateTimeOffset _customEnd = DateTimeOffset.Now;
 
     private bool _isExporting;
+
+    private bool _isLoading;
+
+    private int _totalCount;
+
+    private CancellationTokenSource? _loadCts;
 
     public TabHistoryPanelViewModel(
         ITabHistoryQuery history,
@@ -64,18 +71,21 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
         _paths = paths;
         _launcher = launcher;
         CloseCommand = new RelayCommand(Close);
-        PresetAllTimeCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.AllTime));
-        PresetThisMonthCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.ThisMonth));
-        PresetLastMonthCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.LastMonth));
-        PresetLast90DaysCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.Last90Days));
-        PresetCustomCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.Custom));
+        PresetAllTimeCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.AllTime), () => !IsLoading);
+        PresetThisMonthCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.ThisMonth), () => !IsLoading);
+        PresetLastMonthCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.LastMonth), () => !IsLoading);
+        PresetLast90DaysCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.Last90Days), () => !IsLoading);
+        PresetCustomCommand = new RelayCommand(() => SetPreset(TabHistoryRangePreset.Custom), () => !IsLoading);
         ApplyCustomRangeCommand = new AsyncRelayCommand(ApplyCustomRangeAsync, CanApplyCustom);
         ExportPdfCommand = new AsyncRelayCommand(ExportSelectedPdfAsync, CanExportSelected);
         SelectAllCommand = new RelayCommand(SelectAllEntries);
         SelectNoneCommand = new RelayCommand(SelectNoEntries);
+        LoadOlderCommand = new AsyncRelayCommand(LoadOlderAsync, CanLoadOlder);
     }
 
     public ObservableCollection<TabHistoryMonthGroupViewModel> MonthGroups { get; } = new();
+
+    public ObservableCollection<TabHistoryListItem> ListItems { get; } = new();
 
     public string Header
     {
@@ -151,6 +161,24 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
         }
     }
 
+    public bool IsLoading
+    {
+        get => _isLoading;
+        private set
+        {
+            if (SetProperty(ref _isLoading, value))
+            {
+                PresetAllTimeCommand.NotifyCanExecuteChanged();
+                PresetThisMonthCommand.NotifyCanExecuteChanged();
+                PresetLastMonthCommand.NotifyCanExecuteChanged();
+                PresetLast90DaysCommand.NotifyCanExecuteChanged();
+                PresetCustomCommand.NotifyCanExecuteChanged();
+                ApplyCustomRangeCommand.NotifyCanExecuteChanged();
+                LoadOlderCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
     public double PresetAllOpacity => _preset == TabHistoryRangePreset.AllTime ? 1.0 : 0.78;
 
     public double PresetThisMonthOpacity => _preset == TabHistoryRangePreset.ThisMonth ? 1.0 : 0.78;
@@ -181,11 +209,14 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
 
     public IRelayCommand SelectNoneCommand { get; }
 
+    public IAsyncRelayCommand LoadOlderCommand { get; }
+
     public async Task LoadAsync()
     {
-        MonthGroups.Clear();
+        ResetList();
         Status = string.Empty;
         ExportPdfCommand.NotifyCanExecuteChanged();
+        LoadOlderCommand.NotifyCanExecuteChanged();
 
         if (string.IsNullOrWhiteSpace(_session.TabLegacyId))
         {
@@ -200,11 +231,16 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
             : _session.TabDisplayName;
         Header = $"History — {name}";
 
-        await ReloadForCurrentPresetAsync().ConfigureAwait(true);
+        await ReloadForCurrentPresetAsync(reset: true).ConfigureAwait(true);
     }
 
     private void SetPreset(TabHistoryRangePreset preset)
     {
+        if (IsLoading)
+        {
+            return;
+        }
+
         if (preset == TabHistoryRangePreset.Custom)
         {
             var now = DateTimeOffset.Now;
@@ -216,12 +252,12 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
         Preset = preset;
         if (preset != TabHistoryRangePreset.Custom)
         {
-            _ = ReloadForCurrentPresetAsync();
+            _ = ReloadForCurrentPresetAsync(reset: true);
         }
     }
 
     private bool CanApplyCustom() =>
-        _preset == TabHistoryRangePreset.Custom && CustomEnd.Date >= CustomStart.Date;
+        !IsLoading && _preset == TabHistoryRangePreset.Custom && CustomEnd.Date >= CustomStart.Date;
 
     private async Task ApplyCustomRangeAsync()
     {
@@ -231,105 +267,196 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
             return;
         }
 
-        await ReloadForCurrentPresetAsync().ConfigureAwait(true);
+        await ReloadForCurrentPresetAsync(reset: true).ConfigureAwait(true);
     }
 
-    private async Task ReloadForCurrentPresetAsync()
+    private bool CanLoadOlder() =>
+        !IsLoading && !IsExporting && _totalCount > ShownEntryCount && ShownEntryCount > 0;
+
+    private async Task LoadOlderAsync()
+    {
+        if (!CanLoadOlder())
+        {
+            return;
+        }
+
+        await ReloadForCurrentPresetAsync(reset: false).ConfigureAwait(true);
+    }
+
+    private int ShownEntryCount
+    {
+        get
+        {
+            var n = 0;
+            foreach (var g in MonthGroups)
+            {
+                n += g.Entries.Count;
+            }
+
+            return n;
+        }
+    }
+
+    private async Task ReloadForCurrentPresetAsync(bool reset)
     {
         if (string.IsNullOrWhiteSpace(_session.TabLegacyId))
         {
             return;
         }
 
-        MonthGroups.Clear();
-        Status = "Loading…";
+        if (!TryBuildQueryRequest(reset ? 0 : ShownEntryCount, out var request, out var rangeLabel))
+        {
+            return;
+        }
 
+        BeginLoad();
+        if (reset)
+        {
+            ResetList();
+        }
+
+        RangeSummary = rangeLabel;
+        Status = reset ? "Loading…" : "Loading older…";
+
+        var token = _loadCts!.Token;
         try
         {
-            var legacy = _session.TabLegacyId!.Trim();
-            IReadOnlyList<TabHistoryEntryRow> rows;
-
-            if (_preset == TabHistoryRangePreset.AllTime)
+            var page = await _history.QueryAsync(request, token).ConfigureAwait(true);
+            if (token.IsCancellationRequested)
             {
-                RangeSummary = "All time";
-                rows = await _history.GetTabEntriesAsync(legacy).ConfigureAwait(true);
-            }
-            else if (_preset == TabHistoryRangePreset.Custom)
-            {
-                if (!TryGetCustomUtcBounds(out var startUtc, out var endExUtc, out var label))
-                {
-                    Status = "Pick start and end dates for the custom range.";
-                    return;
-                }
-
-                RangeSummary = label;
-                rows = await _history.GetTabEntriesInRangeAsync(legacy, startUtc, endExUtc).ConfigureAwait(true);
-            }
-            else if (TryGetPresetUtcBounds(_preset, out var s, out var ex, out var cap))
-            {
-                RangeSummary = cap;
-                rows = await _history.GetTabEntriesInRangeAsync(legacy, s, ex).ConfigureAwait(true);
-            }
-            else
-            {
-                RangeSummary = "All time";
-                rows = await _history.GetTabEntriesAsync(legacy).ConfigureAwait(true);
-            }
-
-            ExportPdfCommand.NotifyCanExecuteChanged();
-
-            if (rows.Count == 0)
-            {
-                Status = $"No lines for this tab in “{RangeSummary}”.";
                 return;
             }
 
-            BuildMonthGroups(rows);
-            var total = MonthGroups.Sum(g => g.Entries.Count);
-            Status =
-                $"{total} line(s) in {MonthGroups.Count} month group(s) — {RangeSummary}. " +
-                "Check entries (or a month) and tap Export selected to PDF.";
+            _totalCount = page.TotalCount;
+            if (page.Rows.Count == 0)
+            {
+                Status = TabHistoryLoadRules.FormatStatus(ShownEntryCount, _totalCount, RangeSummary);
+                return;
+            }
+
+            AppendRows(page.Rows);
+            Status = TabHistoryLoadRules.FormatStatus(ShownEntryCount, _totalCount, RangeSummary);
+        }
+        catch (OperationCanceledException)
+        {
+            // Replaced by a newer load.
         }
         catch (Exception ex)
         {
             Status = PosUserMessage.FromException(ex, PosUserMessage.CouldNotLoad("tab history"));
         }
+        finally
+        {
+            if (!token.IsCancellationRequested)
+            {
+                IsLoading = false;
+                ExportPdfCommand.NotifyCanExecuteChanged();
+                LoadOlderCommand.NotifyCanExecuteChanged();
+            }
+        }
     }
 
-    private void BuildMonthGroups(IReadOnlyList<TabHistoryEntryRow> rows)
+    private bool TryBuildQueryRequest(int skip, out TabHistoryQueryRequest request, out string rangeLabel)
     {
-        var grouped = rows
-            .Select(r => (Row: r, Line: TabHistoryEntryDisplayFormatter.ParseLedgerLine(r)))
-            .OrderByDescending(x => x.Line.WhenLocal ?? DateTimeOffset.MinValue)
-            .GroupBy(x => x.Line.MonthGroupLabel, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var grp in grouped)
+        request = null!;
+        rangeLabel = string.Empty;
+        var legacy = _session.TabLegacyId?.Trim();
+        if (string.IsNullOrWhiteSpace(legacy))
         {
-            var monthVm = new TabHistoryMonthGroupViewModel(grp.Key);
-            monthVm.PropertyChanged += (_, e) =>
+            return false;
+        }
+
+        DateTimeOffset? start = null;
+        DateTimeOffset? end = null;
+        if (_preset == TabHistoryRangePreset.AllTime)
+        {
+            rangeLabel = "All time";
+        }
+        else if (_preset == TabHistoryRangePreset.Custom)
+        {
+            if (!TryGetCustomUtcBounds(out var startUtc, out var endExUtc, out var label))
             {
-                if (e.PropertyName == nameof(TabHistoryMonthGroupViewModel.IsSelected))
+                Status = "Pick start and end dates for the custom range.";
+                return false;
+            }
+
+            start = startUtc;
+            end = endExUtc;
+            rangeLabel = label;
+        }
+        else if (TryGetPresetUtcBounds(_preset, out var s, out var ex, out var cap))
+        {
+            start = s;
+            end = ex;
+            rangeLabel = cap;
+        }
+        else
+        {
+            rangeLabel = "All time";
+        }
+
+        request = new TabHistoryQueryRequest
+        {
+            TabLegacyId = legacy,
+            StartInclusiveUtc = start,
+            EndExclusiveUtc = end,
+            Skip = skip,
+            Take = TabHistoryLoadRules.PageSize,
+        };
+        return true;
+    }
+
+    private void BeginLoad()
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        _loadCts = new CancellationTokenSource();
+        IsLoading = true;
+    }
+
+    private void ResetList()
+    {
+        MonthGroups.Clear();
+        ListItems.Clear();
+        _totalCount = 0;
+    }
+
+    private void AppendRows(IReadOnlyList<TabHistoryEntryRow> rows)
+    {
+        TabHistoryMonthGroupViewModel? current = MonthGroups.Count == 0 ? null : MonthGroups[^1];
+        foreach (var row in rows)
+        {
+            var line = TabHistoryEntryDisplayFormatter.ParseLedgerLine(row);
+            var entryVm = new TabHistoryEntryItemViewModel(row, line);
+            entryVm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(TabHistoryEntryItemViewModel.IsSelected))
                 {
                     ExportPdfCommand.NotifyCanExecuteChanged();
                 }
             };
-            foreach (var item in grp)
+
+            if (current is null
+                || !string.Equals(current.MonthLabel, line.MonthGroupLabel, StringComparison.OrdinalIgnoreCase))
             {
-                var entryVm = new TabHistoryEntryItemViewModel(item.Row, item.Line);
-                entryVm.PropertyChanged += (_, e) =>
+                current = new TabHistoryMonthGroupViewModel(line.MonthGroupLabel);
+                current.PropertyChanged += (_, e) =>
                 {
-                    if (e.PropertyName == nameof(TabHistoryEntryItemViewModel.IsSelected))
+                    if (e.PropertyName == nameof(TabHistoryMonthGroupViewModel.IsSelected))
                     {
                         ExportPdfCommand.NotifyCanExecuteChanged();
                     }
                 };
-                monthVm.AddEntry(entryVm);
+                MonthGroups.Add(current);
+                ListItems.Add(new TabHistoryMonthHeaderItem(current));
             }
 
-            MonthGroups.Add(monthVm);
+            current.AddEntry(entryVm);
+            ListItems.Add(new TabHistoryEntryListItem(entryVm));
         }
 
         ExportPdfCommand.NotifyCanExecuteChanged();
+        LoadOlderCommand.NotifyCanExecuteChanged();
     }
 
     private void SelectAllEntries()
@@ -424,7 +551,7 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
 
     private string BuildExportRangeCaption(IReadOnlyList<TabHistoryEntryRow> selected)
     {
-        var totalVisible = MonthGroups.Sum(g => g.Entries.Count);
+        var totalVisible = ShownEntryCount;
         if (selected.Count == totalVisible && totalVisible > 0)
         {
             return RangeSummary;
@@ -574,6 +701,7 @@ public sealed class TabHistoryPanelViewModel : ObservableViewModel
 
     private void Close()
     {
+        _loadCts?.Cancel();
         _slide.Close();
         _session.Clear();
     }

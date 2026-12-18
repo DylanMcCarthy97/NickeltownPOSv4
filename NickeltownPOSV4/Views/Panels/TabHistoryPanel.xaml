@@ -6,6 +6,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:conv="using:NickeltownPOSV4.Converters"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:NickeltownPOSV4.Views.Panels"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:vm="using:NickeltownPOSV4.ViewModels"
     mc:Ignorable="d">
@@ -20,6 +21,82 @@
             <Setter Property="Padding" Value="12,6" />
             <Setter Property="FontSize" Value="13" />
         </Style>
+        <DataTemplate x:Key="HistoryMonthHeaderTemplate" x:DataType="vm:TabHistoryMonthHeaderItem">
+            <Border
+                Margin="0,0,0,4"
+                Padding="8,6"
+                Background="{StaticResource MonthHeaderBgBrush}"
+                CornerRadius="6">
+                <CheckBox
+                    MinHeight="40"
+                    Content="{x:Bind Group.MonthLabel}"
+                    FontSize="15"
+                    FontWeight="SemiBold"
+                    Foreground="{StaticResource MonthHeaderFgBrush}"
+                    IsChecked="{x:Bind Group.IsSelected, Mode=TwoWay}" />
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="HistoryEntryTemplate" x:DataType="vm:TabHistoryEntryListItem">
+            <Border
+                Margin="0,2,0,2"
+                Padding="4,2,4,6"
+                BorderBrush="{StaticResource PosBorderBrush}"
+                BorderThickness="0,0,0,1">
+                <CheckBox MinHeight="44" IsChecked="{x:Bind Entry.IsSelected, Mode=TwoWay}">
+                    <StackPanel Spacing="4">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="132" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource PosTextPrimaryBrush}"
+                                Text="{x:Bind Entry.WhenDisplay}"
+                                TextWrapping="NoWrap" />
+                            <TextBlock
+                                Grid.Column="1"
+                                FontSize="12"
+                                Foreground="{x:Bind Entry.TypeColorArgb, Converter={StaticResource ArgbBrush}}"
+                                Text="{x:Bind Entry.EntryType}"
+                                TextWrapping="NoWrap" />
+                            <TextBlock
+                                Grid.Column="2"
+                                FontSize="12"
+                                Foreground="{StaticResource PosTextSecondaryBrush}"
+                                Text="{x:Bind Entry.PaymentMethod}"
+                                TextWrapping="NoWrap" />
+                            <TextBlock
+                                Grid.Column="3"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource PosTextPrimaryBrush}"
+                                Text="{x:Bind Entry.AmountDisplay}"
+                                TextWrapping="NoWrap" />
+                            <TextBlock
+                                Grid.Column="4"
+                                FontSize="12"
+                                Foreground="{StaticResource PosTextSecondaryBrush}"
+                                Text="{x:Bind Entry.Bartender}"
+                                TextWrapping="NoWrap" />
+                        </Grid>
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{StaticResource PosTextPrimaryBrush}"
+                            Text="{x:Bind Entry.Details}"
+                            TextWrapping="WrapWholeWords" />
+                    </StackPanel>
+                </CheckBox>
+            </Border>
+        </DataTemplate>
+        <local:TabHistoryListItemTemplateSelector
+            x:Key="HistoryItemTemplateSelector"
+            EntryTemplate="{StaticResource HistoryEntryTemplate}"
+            MonthHeaderTemplate="{StaticResource HistoryMonthHeaderTemplate}" />
     </UserControl.Resources>
 
     <Grid Padding="12,10,12,20">
@@ -30,6 +107,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
@@ -52,11 +130,6 @@
         <StackPanel Grid.Row="2" Margin="0,10,0,0" Spacing="6">
             <StackPanel Orientation="Horizontal" Spacing="6">
                 <Button
-                    Command="{Binding PresetAllTimeCommand}"
-                    Content="All time"
-                    Opacity="{Binding PresetAllOpacity, Mode=OneWay}"
-                    Style="{StaticResource HistoryChipStyle}" />
-                <Button
                     Command="{Binding PresetThisMonthCommand}"
                     Content="This month"
                     Opacity="{Binding PresetThisMonthOpacity, Mode=OneWay}"
@@ -66,12 +139,17 @@
                     Content="Last month"
                     Opacity="{Binding PresetLastMonthOpacity, Mode=OneWay}"
                     Style="{StaticResource HistoryChipStyle}" />
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="6">
                 <Button
                     Command="{Binding PresetLast90DaysCommand}"
                     Content="Last 90 days"
                     Opacity="{Binding PresetLast90Opacity, Mode=OneWay}"
+                    Style="{StaticResource HistoryChipStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button
+                    Command="{Binding PresetAllTimeCommand}"
+                    Content="All time"
+                    Opacity="{Binding PresetAllOpacity, Mode=OneWay}"
                     Style="{StaticResource HistoryChipStyle}" />
                 <Button
                     Command="{Binding PresetCustomCommand}"
@@ -144,94 +222,36 @@
                 Style="{StaticResource TabsPagerButtonDenseStyle}" />
         </Grid>
 
-        <ScrollViewer
+        <ListView
             Grid.Row="5"
             Margin="0,0,0,8"
-            HorizontalScrollBarVisibility="Disabled"
-            VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding MonthGroups, Mode=OneWay}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:TabHistoryMonthGroupViewModel">
-                        <StackPanel Margin="0,0,0,12" Spacing="4">
-                            <Border
-                                Padding="8,6"
-                                Background="{StaticResource MonthHeaderBgBrush}"
-                                CornerRadius="6">
-                                <CheckBox
-                                    Content="{x:Bind MonthLabel}"
-                                    FontSize="15"
-                                    FontWeight="SemiBold"
-                                    Foreground="{StaticResource MonthHeaderFgBrush}"
-                                    IsChecked="{x:Bind IsSelected, Mode=TwoWay}" />
-                            </Border>
-                            <ItemsControl ItemsSource="{x:Bind Entries}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:TabHistoryEntryItemViewModel">
-                                        <Border
-                                            Margin="0,2,0,2"
-                                            Padding="4,2,4,6"
-                                            BorderBrush="{StaticResource PosBorderBrush}"
-                                            BorderThickness="0,0,0,1">
-                                            <CheckBox IsChecked="{x:Bind IsSelected, Mode=TwoWay}">
-                                                <StackPanel Spacing="4">
-                                                    <Grid ColumnSpacing="8">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="132" />
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock
-                                                            FontSize="12"
-                                                            FontWeight="SemiBold"
-                                                            Foreground="{StaticResource PosTextPrimaryBrush}"
-                                                            Text="{x:Bind WhenDisplay}"
-                                                            TextWrapping="NoWrap" />
-                                                        <TextBlock
-                                                            Grid.Column="1"
-                                                            FontSize="12"
-                                                            Foreground="{x:Bind TypeColorArgb, Converter={StaticResource ArgbBrush}}"
-                                                            Text="{x:Bind EntryType}"
-                                                            TextWrapping="NoWrap" />
-                                                        <TextBlock
-                                                            Grid.Column="2"
-                                                            FontSize="12"
-                                                            Foreground="{StaticResource PosTextSecondaryBrush}"
-                                                            Text="{x:Bind PaymentMethod}"
-                                                            TextWrapping="NoWrap" />
-                                                        <TextBlock
-                                                            Grid.Column="3"
-                                                            FontSize="12"
-                                                            FontWeight="SemiBold"
-                                                            Foreground="{StaticResource PosTextPrimaryBrush}"
-                                                            Text="{x:Bind AmountDisplay}"
-                                                            TextWrapping="NoWrap" />
-                                                        <TextBlock
-                                                            Grid.Column="4"
-                                                            FontSize="12"
-                                                            Foreground="{StaticResource PosTextSecondaryBrush}"
-                                                            Text="{x:Bind Bartender}"
-                                                            TextWrapping="NoWrap" />
-                                                    </Grid>
-                                                    <TextBlock
-                                                        FontSize="12"
-                                                        Foreground="{StaticResource PosTextPrimaryBrush}"
-                                                        Text="{x:Bind Details}"
-                                                        TextWrapping="WrapWholeWords" />
-                                                </StackPanel>
-                                            </CheckBox>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </ScrollViewer>
+            IsItemClickEnabled="False"
+            ItemTemplateSelector="{StaticResource HistoryItemTemplateSelector}"
+            ItemsSource="{Binding ListItems, Mode=OneWay}"
+            ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+            ScrollViewer.HorizontalScrollMode="Disabled"
+            ScrollViewer.VerticalScrollBarVisibility="Auto"
+            SelectionMode="None">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="Margin" Value="0" />
+                </Style>
+            </ListView.ItemContainerStyle>
+        </ListView>
 
-        <Grid Grid.Row="6" Margin="0,8,0,0" ColumnSpacing="10">
+        <Button
+            Grid.Row="6"
+            Margin="0,0,0,8"
+            HorizontalAlignment="Stretch"
+            Command="{Binding LoadOlderCommand}"
+            Content="Load older"
+            FontSize="15"
+            Style="{StaticResource TabsSlideFooterButtonStyle}" />
+
+        <Grid Grid.Row="7" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />
